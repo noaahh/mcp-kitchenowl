@@ -12,6 +12,7 @@ import hashlib
 import html
 import json
 import time
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
@@ -22,13 +23,18 @@ from mcp.server.auth.provider import (
     AuthorizationCode,
     AuthorizationParams,
     RefreshToken,
+    RegistrationError,
     TokenError,
     construct_redirect_uri,
 )
 from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
+from pydantic import AnyUrl
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, RedirectResponse, Response
 from starlette.routing import Route
+
+from kitchenowl_mcp.client import kitchenowl_transport
+from kitchenowl_mcp.config import DEFAULT_REDIRECT_URIS
 
 LOGIN_REQUEST_TTL = 15 * 60
 AUTH_CODE_TTL = 5 * 60
@@ -36,7 +42,16 @@ ACCESS_TOKEN_TTL = 30 * 24 * 3600
 
 
 class KitchenOwlOAuthProvider(OAuthProvider):
-    def __init__(self, *, base_url: str, kitchenowl_url: str, secret_key: str, data_dir: str):
+    def __init__(
+        self,
+        *,
+        base_url: str,
+        kitchenowl_url: str,
+        secret_key: str,
+        data_dir: str,
+        allowed_redirect_uris: Iterable[str] = DEFAULT_REDIRECT_URIS,
+        kitchenowl_uds: str | None = None,
+    ):
         super().__init__(
             base_url=base_url,
             client_registration_options=ClientRegistrationOptions(enabled=True),
@@ -45,6 +60,10 @@ class KitchenOwlOAuthProvider(OAuthProvider):
         key = base64.urlsafe_b64encode(hashlib.sha256(secret_key.encode()).digest())
         self._fernet = Fernet(key)
         self._clients_file = Path(data_dir) / "clients.json"
+        # Auth codes carry the user's KitchenOwl token, so they may only go to known callbacks;
+        # otherwise anyone could register a client that sends a victim's code to their own site.
+        self._allowed_redirect_uris = frozenset(str(AnyUrl(u)) for u in allowed_redirect_uris)
+        self._kitchenowl_uds = kitchenowl_uds
 
     # --- sealed blobs -------------------------------------------------------------
 
@@ -66,11 +85,24 @@ class KitchenOwlOAuthProvider(OAuthProvider):
         except FileNotFoundError:
             return {}
 
+    def _redirects_allowed(self, client_info: OAuthClientInformationFull) -> bool:
+        uris = client_info.redirect_uris or []
+        return bool(uris) and all(str(u) in self._allowed_redirect_uris for u in uris)
+
     async def get_client(self, client_id: str) -> OAuthClientInformationFull | None:
         raw = self._load_clients().get(client_id)
-        return OAuthClientInformationFull.model_validate(raw) if raw else None
+        if not raw:
+            return None
+        client = OAuthClientInformationFull.model_validate(raw)
+        # Registrations stored before the allowlist (or with a since-removed URI) stay unusable.
+        return client if self._redirects_allowed(client) else None
 
     async def register_client(self, client_info: OAuthClientInformationFull) -> None:
+        if not self._redirects_allowed(client_info):
+            raise RegistrationError(
+                "invalid_redirect_uri",
+                "redirect_uris must be among: " + ", ".join(sorted(self._allowed_redirect_uris)),
+            )
         # ponytail: whole-file rewrite, fine for a handful of clients on one replica
         clients = self._load_clients()
         clients[client_info.client_id] = client_info.model_dump(mode="json", exclude_none=True)
@@ -127,7 +159,11 @@ class KitchenOwlOAuthProvider(OAuthProvider):
         )
 
     async def _kitchenowl_token(self, username: str, password: str, token: str) -> str | None:
-        async with httpx.AsyncClient(base_url=self._kitchenowl_api, timeout=15) as http:
+        async with httpx.AsyncClient(
+            base_url=self._kitchenowl_api,
+            timeout=15,
+            transport=kitchenowl_transport(self._kitchenowl_uds),
+        ) as http:
             if token:
                 resp = await http.get("/user", headers={"Authorization": f"Bearer {token}"})
                 return token if resp.status_code == 200 else None

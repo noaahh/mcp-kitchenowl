@@ -29,6 +29,15 @@ def _extract_message(response: httpx.Response) -> str:
     return text[:200] if text else response.reason_phrase
 
 
+def kitchenowl_transport(uds: str | None) -> httpx.AsyncBaseTransport | None:
+    """Transport that reaches KitchenOwl through a unix socket (KITCHENOWL_UDS), else default.
+
+    The URL stays https://<kitchenowl host>, so TLS, SNI and certificate checks still target
+    that host; whatever sits behind the socket only forwards the encrypted bytes.
+    """
+    return httpx.AsyncHTTPTransport(uds=uds) if uds else None
+
+
 class KitchenOwlClient:
     def __init__(
         self,
@@ -38,6 +47,7 @@ class KitchenOwlClient:
         default_household_id: int | None = None,
         timeout: float = 15.0,
         transport: httpx.AsyncBaseTransport | None = None,
+        uds: str | None = None,
     ):
         self.base_url = base_url.rstrip("/")
         self._default_household_id = default_household_id
@@ -45,7 +55,7 @@ class KitchenOwlClient:
             base_url=self.base_url + "/api",
             headers={"Authorization": f"Bearer {token}"},
             timeout=timeout,
-            transport=transport,
+            transport=transport or kitchenowl_transport(uds),
         )
 
     async def request(

@@ -122,3 +122,77 @@ async def test_login_flow_calls_tools_as_the_logged_in_user(tmp_path):
     await close_user_clients()
     assert "Home" in json.dumps(result)
     assert households.calls[0].request.headers["authorization"] == "Bearer juliette-llt"
+
+
+async def _register(provider, redirect_uris):
+    app = create_server(with_lifespan=False, auth=provider).http_app()
+    async with app.router.lifespan_context(app), httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url=MCP
+    ) as http:
+        return await http.post("/register", json={"redirect_uris": redirect_uris})
+
+
+async def test_registration_rejects_unknown_redirect_uri(tmp_path):
+    provider = KitchenOwlOAuthProvider(
+        base_url=MCP, kitchenowl_url=BASE, secret_key="s", data_dir=str(tmp_path)
+    )
+    for uris in (
+        ["https://attacker.example.com/callback"],
+        ["https://claude.ai/api/mcp/auth_callback", "https://attacker.example.com/callback"],
+    ):
+        resp = await _register(provider, uris)
+        assert resp.status_code == 400
+        assert resp.json()["error"] == "invalid_redirect_uri"
+    assert not (tmp_path / "clients.json").exists()
+
+    ok = await _register(provider, ["https://claude.com/api/mcp/auth_callback"])
+    assert ok.status_code == 201
+    assert await provider.get_client(ok.json()["client_id"]) is not None
+
+
+async def test_redirect_allowlist_is_configurable(tmp_path):
+    provider = KitchenOwlOAuthProvider(
+        base_url=MCP,
+        kitchenowl_url=BASE,
+        secret_key="s",
+        data_dir=str(tmp_path),
+        allowed_redirect_uris=["http://localhost:6274/oauth/callback"],
+    )
+    assert (await _register(provider, ["http://localhost:6274/oauth/callback"])).status_code == 201
+    claude = await _register(provider, ["https://claude.ai/api/mcp/auth_callback"])
+    assert claude.status_code == 400
+
+
+async def test_stored_client_with_disallowed_redirect_is_unusable(tmp_path):
+    (tmp_path / "clients.json").write_text(
+        json.dumps(
+            {
+                "old": {
+                    "client_id": "old",
+                    "redirect_uris": ["https://attacker.example.com/callback"],
+                    "token_endpoint_auth_method": "none",
+                }
+            }
+        )
+    )
+    provider = KitchenOwlOAuthProvider(
+        base_url=MCP, kitchenowl_url=BASE, secret_key="s", data_dir=str(tmp_path)
+    )
+    assert await provider.get_client("old") is None
+
+    app = create_server(with_lifespan=False, auth=provider).http_app()
+    async with app.router.lifespan_context(app), httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url=MCP
+    ) as http:
+        auth = await http.get(
+            "/authorize",
+            params={
+                "client_id": "old",
+                "redirect_uri": "https://attacker.example.com/callback",
+                "response_type": "code",
+                "code_challenge": "x" * 43,
+                "code_challenge_method": "S256",
+            },
+        )
+    assert auth.status_code == 400
+    assert "attacker" not in auth.headers.get("location", "")
