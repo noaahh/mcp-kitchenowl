@@ -45,7 +45,7 @@ def register(mcp: FastMCP) -> None:
     ) -> str:
         """Rename a shopping list."""
         client = get_client()
-        hid = await client.resolve_household(household_id)
+        await client.resolve_household(household_id)
         await client.request(
             "POST", f"/shoppinglist/{list_id}", json={"name": name}
         )
@@ -56,7 +56,7 @@ def register(mcp: FastMCP) -> None:
     async def delete_shopping_list(list_id: int, household_id: int | None = None) -> str:
         """Delete a shopping list. This cannot be undone."""
         client = get_client()
-        hid = await client.resolve_household(household_id)
+        await client.resolve_household(household_id)
         await client.request("DELETE", f"/shoppinglist/{list_id}")
         return f"Shopping list {list_id} deleted."
 
@@ -70,7 +70,7 @@ def register(mcp: FastMCP) -> None:
         The description field typically holds the quantity or a note (e.g. "500g").
         """
         client = get_client()
-        hid = await client.resolve_household(household_id)
+        await client.resolve_household(household_id)
         items = await client.request("GET", f"/shoppinglist/{list_id}/items")
         return [_slim_item(i) for i in items]
 
@@ -88,7 +88,7 @@ def register(mcp: FastMCP) -> None:
         Use description for the quantity or a note (e.g. "2x", "500g").
         """
         client = get_client()
-        hid = await client.resolve_household(household_id)
+        await client.resolve_household(household_id)
         payload: dict[str, Any] = {"name": name}
         if description:
             payload["description"] = description
@@ -107,7 +107,7 @@ def register(mcp: FastMCP) -> None:
     ) -> str:
         """Update the description (quantity/note) of an item on a shopping list."""
         client = get_client()
-        hid = await client.resolve_household(household_id)
+        await client.resolve_household(household_id)
         await client.request(
             "POST",
             f"/shoppinglist/{list_id}/item/{item_id}",
@@ -129,7 +129,7 @@ def register(mcp: FastMCP) -> None:
         future suggestions.
         """
         client = get_client()
-        hid = await client.resolve_household(household_id)
+        await client.resolve_household(household_id)
         await client.request(
             "DELETE",
             f"/shoppinglist/{list_id}/items",
@@ -144,7 +144,7 @@ def register(mcp: FastMCP) -> None:
     ) -> list[dict[str, Any]]:
         """Get recently purchased/removed items of a shopping list."""
         client = get_client()
-        hid = await client.resolve_household(household_id)
+        await client.resolve_household(household_id)
         items = await client.request(
             "GET", f"/shoppinglist/{list_id}/recent-items"
         )
@@ -157,7 +157,7 @@ def register(mcp: FastMCP) -> None:
     ) -> list[dict[str, Any]]:
         """Get KitchenOwl's suggested items for a shopping list (based on purchase history)."""
         client = get_client()
-        hid = await client.resolve_household(household_id)
+        await client.resolve_household(household_id)
         items = await client.request(
             "GET", f"/shoppinglist/{list_id}/suggested-items"
         )
@@ -172,7 +172,7 @@ def register(mcp: FastMCP) -> None:
     ) -> str:
         """Add all non-optional ingredients of a recipe to a shopping list."""
         client = get_client()
-        hid = await client.resolve_household(household_id)
+        await client.resolve_household(household_id)
         recipe = await client.request("GET", f"/recipe/{recipe_id}")
         items = [
             {"id": i["id"], "name": i["name"], "description": i.get("description") or ""}
@@ -231,7 +231,7 @@ def register(mcp: FastMCP) -> None:
     ) -> str:
         """Update a catalog item (rename, assign a category so lists sort correctly, set icon)."""
         client = get_client()
-        hid = await client.resolve_household(household_id)
+        await client.resolve_household(household_id)
         payload: dict[str, Any] = {}
         if name is not None:
             payload["name"] = name

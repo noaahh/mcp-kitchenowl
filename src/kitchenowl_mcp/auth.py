@@ -1,8 +1,10 @@
 """OAuth for remote MCP clients (e.g. claude.ai) that logs users in with their KitchenOwl account.
 
 The login page trades the user's KitchenOwl credentials for a long-lived KitchenOwl token.
-Authorization codes and MCP tokens are Fernet-encrypted blobs carrying that token, so the
-server keeps no token state and survives restarts. Only client registrations hit disk.
+Authorization codes and MCP tokens are Fernet-encrypted blobs carrying that token, and so are
+client ids: a dynamic registration seals the client's metadata into the id it hands out. The
+server keeps no state, writes nothing and survives restarts. A `clients.json` left by older
+versions is only read, so clients registered before still work.
 """
 
 from __future__ import annotations
@@ -11,7 +13,9 @@ import base64
 import hashlib
 import html
 import json
+import logging
 import time
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
@@ -22,33 +26,73 @@ from mcp.server.auth.provider import (
     AuthorizationCode,
     AuthorizationParams,
     RefreshToken,
+    RegistrationError,
     TokenError,
     construct_redirect_uri,
 )
 from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
+from pydantic import AnyUrl, ValidationError
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, RedirectResponse, Response
 from starlette.routing import Route
 
+from kitchenowl_mcp.client import kitchenowl_transport
+from kitchenowl_mcp.config import DEFAULT_REDIRECT_URIS
+
 LOGIN_REQUEST_TTL = 15 * 60
 AUTH_CODE_TTL = 5 * 60
 ACCESS_TOKEN_TTL = 30 * 24 * 3600
+# Registration is unauthenticated, so everything sealed into a client id is bounded.
+CLIENT_NAME_MAX = 100
+SCOPE_MAX = 1000
+# Client metadata kept in the sealed id; the rest (logo_uri, contacts, jwks, ...) is unused.
+CLIENT_FIELDS = (
+    "redirect_uris",
+    "token_endpoint_auth_method",
+    "grant_types",
+    "response_types",
+    "scope",
+    "client_secret",
+    "client_secret_expires_at",
+    "client_id_issued_at",
+    "client_name",
+)
+
+log = logging.getLogger(__name__)
 
 
 class KitchenOwlOAuthProvider(OAuthProvider):
-    def __init__(self, *, base_url: str, kitchenowl_url: str, secret_key: str, data_dir: str):
+    def __init__(
+        self,
+        *,
+        base_url: str,
+        kitchenowl_url: str,
+        secret_key: str,
+        data_dir: str | None = None,
+        allowed_redirect_uris: Iterable[str] = DEFAULT_REDIRECT_URIS,
+        kitchenowl_uds: str | None = None,
+    ):
         super().__init__(
             base_url=base_url,
             client_registration_options=ClientRegistrationOptions(enabled=True),
         )
         self._kitchenowl_api = kitchenowl_url.rstrip("/") + "/api"
-        self._fernet = Fernet(base64.urlsafe_b64encode(hashlib.sha256(secret_key.encode()).digest()))
-        self._clients_file = Path(data_dir) / "clients.json"
+        key = base64.urlsafe_b64encode(hashlib.sha256(secret_key.encode()).digest())
+        self._fernet = Fernet(key)
+        # Legacy only: registrations that versions before sealed client ids wrote to disk.
+        self._legacy_clients = (
+            _read_legacy_clients(Path(data_dir) / "clients.json") if data_dir else {}
+        )
+        # Auth codes carry the user's KitchenOwl token, so they may only go to known callbacks;
+        # otherwise anyone could register a client that sends a victim's code to their own site.
+        self._allowed_redirect_uris = frozenset(str(AnyUrl(u)) for u in allowed_redirect_uris)
+        self._kitchenowl_uds = kitchenowl_uds
 
     # --- sealed blobs -------------------------------------------------------------
 
     def _seal(self, kind: str, data: dict[str, Any]) -> str:
-        return self._fernet.encrypt(json.dumps({**data, "kind": kind}).encode()).decode()
+        payload = json.dumps({**data, "kind": kind}, separators=(",", ":"))
+        return self._fernet.encrypt(payload.encode()).decode()
 
     def _open(self, kind: str, blob: str, ttl: int | None) -> dict[str, Any] | None:
         try:
@@ -59,26 +103,55 @@ class KitchenOwlOAuthProvider(OAuthProvider):
 
     # --- clients ------------------------------------------------------------------
 
-    def _load_clients(self) -> dict[str, Any]:
-        try:
-            return json.loads(self._clients_file.read_text())
-        except FileNotFoundError:
-            return {}
+    def _redirects_allowed(self, client_info: OAuthClientInformationFull) -> bool:
+        uris = client_info.redirect_uris or []
+        return bool(uris) and all(str(u) in self._allowed_redirect_uris for u in uris)
 
     async def get_client(self, client_id: str) -> OAuthClientInformationFull | None:
-        raw = self._load_clients().get(client_id)
-        return OAuthClientInformationFull.model_validate(raw) if raw else None
+        data = self._open("client", client_id, None)
+        if data is not None:
+            data.pop("kind")
+            raw: Any = {**data, "client_id": client_id}
+        else:
+            raw = self._legacy_clients.get(client_id)
+        if not isinstance(raw, dict):
+            return None
+        try:
+            client = OAuthClientInformationFull.model_validate(raw)
+        except ValidationError:
+            return None
+        # Ids issued under an older allowlist (or with a since-removed URI) stay unusable.
+        return client if self._redirects_allowed(client) else None
 
     async def register_client(self, client_info: OAuthClientInformationFull) -> None:
-        # ponytail: whole-file rewrite, fine for a handful of clients on one replica
-        clients = self._load_clients()
-        clients[client_info.client_id] = client_info.model_dump(mode="json", exclude_none=True)
-        self._clients_file.parent.mkdir(parents=True, exist_ok=True)
-        self._clients_file.write_text(json.dumps(clients))
+        if not self._redirects_allowed(client_info):
+            raise RegistrationError(
+                "invalid_redirect_uri",
+                "redirect_uris must be among: " + ", ".join(sorted(self._allowed_redirect_uris)),
+            )
+        if client_info.scope and len(client_info.scope) > SCOPE_MAX:
+            raise RegistrationError("invalid_client_metadata", "scope is too long")
+        # The SDK's handler already required these; keep only them so the id stays small.
+        client_info.grant_types = ["authorization_code", "refresh_token"]
+        client_info.response_types = ["code"]
+        client_info.redirect_uris = list(dict.fromkeys(client_info.redirect_uris or []))
+        if client_info.client_name:
+            client_info.client_name = client_info.client_name[:CLIENT_NAME_MAX]
+        # The SDK answers /register with this same object, so the client gets the sealed id
+        # and none of the metadata that was dropped.
+        for field in OAuthClientInformationFull.model_fields:
+            if field not in CLIENT_FIELDS:
+                setattr(client_info, field, None)
+        client_info.client_id = self._seal(
+            "client",
+            client_info.model_dump(mode="json", include=set(CLIENT_FIELDS), exclude_none=True),
+        )
 
     # --- authorization ------------------------------------------------------------
 
-    async def authorize(self, client: OAuthClientInformationFull, params: AuthorizationParams) -> str:
+    async def authorize(
+        self, client: OAuthClientInformationFull, params: AuthorizationParams
+    ) -> str:
         req = self._seal(
             "login",
             {
@@ -94,7 +167,8 @@ class KitchenOwlOAuthProvider(OAuthProvider):
         return f"{str(self.base_url).rstrip('/')}/login?req={req}"
 
     def get_routes(self, mcp_path: str | None = None) -> list[Route]:
-        return [*super().get_routes(mcp_path), Route("/login", self._login, methods=["GET", "POST"])]
+        login = Route("/login", self._login, methods=["GET", "POST"])
+        return [*super().get_routes(mcp_path), login]
 
     async def _login(self, request: Request) -> Response:
         form = await request.form() if request.method == "POST" else {}
@@ -123,7 +197,11 @@ class KitchenOwlOAuthProvider(OAuthProvider):
         )
 
     async def _kitchenowl_token(self, username: str, password: str, token: str) -> str | None:
-        async with httpx.AsyncClient(base_url=self._kitchenowl_api, timeout=15) as http:
+        async with httpx.AsyncClient(
+            base_url=self._kitchenowl_api,
+            timeout=15,
+            transport=kitchenowl_transport(self._kitchenowl_uds),
+        ) as http:
             if token:
                 resp = await http.get("/user", headers={"Authorization": f"Bearer {token}"})
                 return token if resp.status_code == 200 else None
@@ -209,6 +287,20 @@ class KitchenOwlOAuthProvider(OAuthProvider):
         return None
 
 
+def _read_legacy_clients(path: Path) -> dict[str, Any]:
+    try:
+        clients = json.loads(path.read_text())
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as exc:
+        log.warning("Ignoring unreadable legacy client registrations in %s: %s", path, exc)
+        return {}
+    if not isinstance(clients, dict):
+        log.warning("Ignoring legacy client registrations in %s: not a JSON object", path)
+        return {}
+    return clients
+
+
 def _page(error: str, req: str) -> str:
     error_html = f'<p class="err">{html.escape(error)}</p>' if error else ""
     form = (
@@ -227,9 +319,12 @@ def _page(error: str, req: str) -> str:
     return f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>KitchenOwl login</title>
 <style>
-body{{font-family:system-ui,sans-serif;max-width:22rem;margin:4rem auto;padding:0 1rem;background:#fafafa;color:#222}}
-@media (prefers-color-scheme:dark){{body{{background:#161616;color:#eee}}input{{background:#222;color:#eee;border-color:#444}}}}
-label{{display:block;margin:.8rem 0}} input{{display:block;width:100%;box-sizing:border-box;padding:.5rem;margin-top:.25rem;border:1px solid #ccc;border-radius:6px}}
+body{{font-family:system-ui,sans-serif;max-width:22rem;margin:4rem auto;padding:0 1rem;
+background:#fafafa;color:#222}}
+@media (prefers-color-scheme:dark){{body{{background:#161616;color:#eee}}
+input{{background:#222;color:#eee;border-color:#444}}}}
+label{{display:block;margin:.8rem 0}} input{{display:block;width:100%;box-sizing:border-box;
+padding:.5rem;margin-top:.25rem;border:1px solid #ccc;border-radius:6px}}
 button{{margin-top:1rem;width:100%;padding:.6rem;border:0;border-radius:6px;background:#2e7d32;color:#fff;font-size:1rem}}
 .err{{color:#c62828}} details{{margin:.8rem 0;font-size:.9rem}}
 </style></head><body><h1>Connect KitchenOwl</h1>

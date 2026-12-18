@@ -9,7 +9,6 @@ from fastmcp import FastMCP
 
 from kitchenowl_mcp.tools import get_client, kitchenowl_tool
 
-
 DAY_MS = 24 * 60 * 60 * 1000
 # the backend returns expense lists in pages of this size
 PAGE_SIZE = 30
@@ -168,7 +167,7 @@ def register(mcp: FastMCP) -> None:
         paid_for takes the same forms as in add_expense.
         """
         client = get_client()
-        hid = await client.resolve_household(household_id)
+        await client.resolve_household(household_id)
         payload: dict[str, Any] = {}
         if name is not None:
             payload["name"] = name
@@ -196,7 +195,7 @@ def register(mcp: FastMCP) -> None:
     async def delete_expense(expense_id: int, household_id: int | None = None) -> str:
         """Delete an expense. This cannot be undone."""
         client = get_client()
-        hid = await client.resolve_household(household_id)
+        await client.resolve_household(household_id)
         await client.request("DELETE", f"/expense/{expense_id}")
         return f"Expense {expense_id} deleted."
 
@@ -255,7 +254,7 @@ def register(mcp: FastMCP) -> None:
         deletes the other category (use it to clean up duplicates).
         """
         client = get_client()
-        hid = await client.resolve_household(household_id)
+        await client.resolve_household(household_id)
         payload: dict[str, Any] = {}
         if name is not None:
             payload["name"] = name
@@ -270,7 +269,9 @@ def register(mcp: FastMCP) -> None:
         result = await client.request(
             "POST", f"/expense/categories/{category_id}", json=payload
         )
-        return _slim_category(result) if isinstance(result, dict) else f"Category {category_id} updated."
+        if isinstance(result, dict):
+            return _slim_category(result)
+        return f"Category {category_id} updated."
 
     @mcp.tool
     @kitchenowl_tool
@@ -283,7 +284,7 @@ def register(mcp: FastMCP) -> None:
         (update_expense_category with merge_category_id).
         """
         client = get_client()
-        hid = await client.resolve_household(household_id)
+        await client.resolve_household(household_id)
         await client.request("DELETE", f"/expense/categories/{category_id}")
         return f"Category {category_id} deleted."
 

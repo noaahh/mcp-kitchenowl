@@ -100,7 +100,9 @@ async def test_import_recipe_from_url_falls_back_to_post(mcp_client):
 @respx.mock
 async def test_list_tags(mcp_client):
     respx.get(f"{BASE}/api/household/1/tag").mock(
-        return_value=httpx.Response(200, json=[{"id": 1, "name": "Dessert"}, {"id": 2, "name": "Backen"}])
+        return_value=httpx.Response(
+            200, json=[{"id": 1, "name": "Dessert"}, {"id": 2, "name": "Backen"}]
+        )
     )
     result = await mcp_client.call_tool("list_tags", {})
     assert result.data == ["Dessert", "Backen"]

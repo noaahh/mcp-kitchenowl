@@ -110,7 +110,7 @@ def register(mcp: FastMCP) -> None:
     async def get_recipe(recipe_id: int, household_id: int | None = None) -> dict[str, Any]:
         """Get a recipe with its full description and ingredient list."""
         client = get_client()
-        hid = await client.resolve_household(household_id)
+        await client.resolve_household(household_id)
         recipe = await client.request("GET", f"/recipe/{recipe_id}")
         return _slim_recipe_full(recipe)
 
@@ -163,7 +163,7 @@ def register(mcp: FastMCP) -> None:
         so include all ingredients/tags you want to keep (fetch with get_recipe first).
         """
         client = get_client()
-        hid = await client.resolve_household(household_id)
+        await client.resolve_household(household_id)
         payload = _recipe_payload(
             name, description, time, cook_time, prep_time, yields, source, items, tags
         )
@@ -177,7 +177,7 @@ def register(mcp: FastMCP) -> None:
     async def delete_recipe(recipe_id: int, household_id: int | None = None) -> str:
         """Delete a recipe. This cannot be undone."""
         client = get_client()
-        hid = await client.resolve_household(household_id)
+        await client.resolve_household(household_id)
         await client.request("DELETE", f"/recipe/{recipe_id}")
         return f"Recipe {recipe_id} deleted."
 

@@ -14,6 +14,7 @@ from kitchenowl_mcp.client import KitchenOwlClient, KitchenOwlError
 
 _client: KitchenOwlClient | None = None
 _kitchenowl_url = ""
+_kitchenowl_uds: str | None = None
 # ponytail: one client per logged-in user, never evicted; fine for a household or two
 _user_clients: dict[str, KitchenOwlClient] = {}
 
@@ -23,9 +24,10 @@ def set_client(client: KitchenOwlClient | None) -> None:
     _client = client
 
 
-def set_kitchenowl_url(url: str) -> None:
-    global _kitchenowl_url
+def set_kitchenowl_url(url: str, uds: str | None = None) -> None:
+    global _kitchenowl_url, _kitchenowl_uds
     _kitchenowl_url = url
+    _kitchenowl_uds = uds
 
 
 async def close_user_clients() -> None:
@@ -40,7 +42,9 @@ def get_client() -> KitchenOwlClient:
     ko_token = token.claims.get("kitchenowl_token") if token else None
     if ko_token:
         if ko_token not in _user_clients:
-            _user_clients[ko_token] = KitchenOwlClient(_kitchenowl_url, ko_token)
+            _user_clients[ko_token] = KitchenOwlClient(
+                _kitchenowl_url, ko_token, uds=_kitchenowl_uds
+            )
         return _user_clients[ko_token]
     if _client is None:
         raise ToolError("KitchenOwl client is not initialized (server not started).")
