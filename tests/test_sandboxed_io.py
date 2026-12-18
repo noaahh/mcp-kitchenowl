@@ -98,10 +98,11 @@ main()
 """
 
 
-@pytest.mark.parametrize("ingress", ["fd3", "tcp"])
+@pytest.mark.parametrize("ingress", ["fd3", "uds", "tcp"])
 async def test_server_behind_proxy(ingress, sock_dir, fake_kitchenowl):
     """End to end: token from a credential file, egress over KITCHENOWL_UDS, and a reverse
-    proxy's public Host header, served from an inherited socket (fd3) or MCP_HOST/MCP_PORT."""
+    proxy's public Host header, served from an inherited socket (fd3), a unix socket the server
+    creates (MCP_UDS) or MCP_HOST/MCP_PORT."""
     egress, heads = fake_kitchenowl
     (sock_dir / "kitchenowl-token").write_text("ko-token\n")
     env = {
@@ -124,6 +125,10 @@ async def test_server_behind_proxy(ingress, sock_dir, fake_kitchenowl):
         pass_fds = (listener.fileno(),)
         transport = httpx.AsyncHTTPTransport(uds=str(sock_dir / "ingress.sock"))
         base = "http://kitchenowl-mcp.example.com"
+    elif ingress == "uds":
+        env["MCP_UDS"] = str(sock_dir / "listen.sock")
+        transport = httpx.AsyncHTTPTransport(uds=str(sock_dir / "listen.sock"))
+        base = "http://kitchenowl-mcp.example.com"
     else:
         port = _free_port()
         env |= {"MCP_HOST": "127.0.0.1", "MCP_PORT": str(port)}
@@ -144,7 +149,7 @@ async def test_server_behind_proxy(ingress, sock_dir, fake_kitchenowl):
                 try:
                     init = await http.post("/mcp", headers=headers, json=INIT)
                     break
-                except httpx.ConnectError:
+                except (httpx.ConnectError, FileNotFoundError):
                     await asyncio.sleep(0.1)
             assert init.status_code == 200, init.text
             headers["mcp-session-id"] = init.headers["mcp-session-id"]

@@ -31,6 +31,7 @@ If you already run KitchenOwl elsewhere, only build/run the `kitchenowl-mcp` ser
 | `MCP_DATA_DIR` | no | `.` | Where OAuth client registrations (`clients.json`) are stored |
 | `MCP_ALLOWED_REDIRECT_URIS` | no | claude.ai and claude.com callbacks | Comma-separated redirect URIs (exact match) that OAuth clients may register; others get `invalid_redirect_uri` |
 | `KITCHENOWL_UDS` | no | unset | Reach KitchenOwl through this unix socket; TLS still goes end to end to the `KITCHENOWL_URL` host |
+| `MCP_UDS` | no | unset | Listen on a unix socket at this path instead of `MCP_HOST`/`MCP_PORT`, for sandboxes that cannot pass systemd's socket (e.g. gVisor); the socket is world-connectable, so its directory decides who reaches it |
 
 ### Getting a long-lived token
 

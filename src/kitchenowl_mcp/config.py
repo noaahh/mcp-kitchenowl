@@ -50,6 +50,7 @@ class Settings:
     mcp_data_dir: str = "."
     mcp_allowed_redirect_uris: tuple[str, ...] = DEFAULT_REDIRECT_URIS
     kitchenowl_uds: str | None = None
+    mcp_uds: str | None = None
 
     @classmethod
     def from_env(cls) -> Settings:
@@ -84,4 +85,5 @@ class Settings:
             mcp_data_dir=os.environ.get("MCP_DATA_DIR", "."),
             mcp_allowed_redirect_uris=_csv("MCP_ALLOWED_REDIRECT_URIS") or DEFAULT_REDIRECT_URIS,
             kitchenowl_uds=os.environ.get("KITCHENOWL_UDS", "").strip() or None,
+            mcp_uds=os.environ.get("MCP_UDS", "").strip() or None,
         )

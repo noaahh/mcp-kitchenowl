@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 import socket
 
@@ -57,6 +58,20 @@ def create_server(*, with_lifespan: bool = True, auth: object | None = None) -> 
     return mcp
 
 
+def unix_listener(path: str) -> socket.socket:
+    """A listening unix socket at path (MCP_UDS), for sandboxes that cannot pass systemd's fd.
+
+    The socket is world-connectable; who may reach it is decided by its directory's mode.
+    """
+    with contextlib.suppress(FileNotFoundError):
+        os.unlink(path)
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    sock.bind(path)
+    os.chmod(path, 0o666)
+    sock.listen(128)
+    return sock
+
+
 def systemd_socket() -> socket.socket | None:
     """The listening socket systemd passed as fd 3 when this process is socket-activated."""
     if os.environ.get("LISTEN_PID") != str(os.getpid()):
@@ -87,9 +102,11 @@ def main() -> None:
         )
     mcp = create_server(auth=auth)
     sock = systemd_socket()
+    if sock is None and settings.mcp_uds:
+        sock = unix_listener(settings.mcp_uds)
     if sock is not None:
-        # Same app, lifespan and session manager as below; uvicorn serves the inherited
-        # socket instead of binding MCP_HOST/MCP_PORT.
+        # Same app, lifespan and session manager as below; uvicorn serves the inherited or
+        # unix socket instead of binding MCP_HOST/MCP_PORT.
         mcp.run(
             transport="http", host=settings.mcp_host, path=settings.mcp_path, sockets=[sock]
         )
