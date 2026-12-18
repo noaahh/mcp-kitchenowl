@@ -42,7 +42,8 @@ class KitchenOwlOAuthProvider(OAuthProvider):
             client_registration_options=ClientRegistrationOptions(enabled=True),
         )
         self._kitchenowl_api = kitchenowl_url.rstrip("/") + "/api"
-        self._fernet = Fernet(base64.urlsafe_b64encode(hashlib.sha256(secret_key.encode()).digest()))
+        key = base64.urlsafe_b64encode(hashlib.sha256(secret_key.encode()).digest())
+        self._fernet = Fernet(key)
         self._clients_file = Path(data_dir) / "clients.json"
 
     # --- sealed blobs -------------------------------------------------------------
@@ -78,7 +79,9 @@ class KitchenOwlOAuthProvider(OAuthProvider):
 
     # --- authorization ------------------------------------------------------------
 
-    async def authorize(self, client: OAuthClientInformationFull, params: AuthorizationParams) -> str:
+    async def authorize(
+        self, client: OAuthClientInformationFull, params: AuthorizationParams
+    ) -> str:
         req = self._seal(
             "login",
             {
@@ -94,7 +97,8 @@ class KitchenOwlOAuthProvider(OAuthProvider):
         return f"{str(self.base_url).rstrip('/')}/login?req={req}"
 
     def get_routes(self, mcp_path: str | None = None) -> list[Route]:
-        return [*super().get_routes(mcp_path), Route("/login", self._login, methods=["GET", "POST"])]
+        login = Route("/login", self._login, methods=["GET", "POST"])
+        return [*super().get_routes(mcp_path), login]
 
     async def _login(self, request: Request) -> Response:
         form = await request.form() if request.method == "POST" else {}
@@ -227,9 +231,12 @@ def _page(error: str, req: str) -> str:
     return f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>KitchenOwl login</title>
 <style>
-body{{font-family:system-ui,sans-serif;max-width:22rem;margin:4rem auto;padding:0 1rem;background:#fafafa;color:#222}}
-@media (prefers-color-scheme:dark){{body{{background:#161616;color:#eee}}input{{background:#222;color:#eee;border-color:#444}}}}
-label{{display:block;margin:.8rem 0}} input{{display:block;width:100%;box-sizing:border-box;padding:.5rem;margin-top:.25rem;border:1px solid #ccc;border-radius:6px}}
+body{{font-family:system-ui,sans-serif;max-width:22rem;margin:4rem auto;padding:0 1rem;
+background:#fafafa;color:#222}}
+@media (prefers-color-scheme:dark){{body{{background:#161616;color:#eee}}
+input{{background:#222;color:#eee;border-color:#444}}}}
+label{{display:block;margin:.8rem 0}} input{{display:block;width:100%;box-sizing:border-box;
+padding:.5rem;margin-top:.25rem;border:1px solid #ccc;border-radius:6px}}
 button{{margin-top:1rem;width:100%;padding:.6rem;border:0;border-radius:6px;background:#2e7d32;color:#fff;font-size:1rem}}
 .err{{color:#c62828}} details{{margin:.8rem 0;font-size:.9rem}}
 </style></head><body><h1>Connect KitchenOwl</h1>
