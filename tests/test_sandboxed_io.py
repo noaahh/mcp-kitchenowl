@@ -71,7 +71,6 @@ async def test_client_and_login_use_uds(fake_kitchenowl):
         base_url="https://kitchenowl-mcp.example.com",
         kitchenowl_url="http://kitchenowl.example.com",
         secret_key="s",
-        data_dir=".",
         kitchenowl_uds=path,
     )
     assert await provider._kitchenowl_token("", "", "llt") == "llt"

@@ -47,7 +47,8 @@ class Settings:
     mcp_server_token: str | None
     mcp_base_url: str | None = None
     mcp_secret_key: str = ""
-    mcp_data_dir: str = "."
+    # Legacy only: where older versions stored clients.json; read, never written.
+    mcp_data_dir: str | None = None
     mcp_allowed_redirect_uris: tuple[str, ...] = DEFAULT_REDIRECT_URIS
     kitchenowl_uds: str | None = None
     mcp_uds: str | None = None
@@ -82,7 +83,7 @@ class Settings:
             mcp_server_token=os.environ.get("MCP_SERVER_TOKEN", "").strip() or None,
             mcp_base_url=base_url or None,
             mcp_secret_key=secret_key,
-            mcp_data_dir=os.environ.get("MCP_DATA_DIR", "."),
+            mcp_data_dir=os.environ.get("MCP_DATA_DIR", "").strip() or None,
             mcp_allowed_redirect_uris=_csv("MCP_ALLOWED_REDIRECT_URIS") or DEFAULT_REDIRECT_URIS,
             kitchenowl_uds=os.environ.get("KITCHENOWL_UDS", "").strip() or None,
             mcp_uds=os.environ.get("MCP_UDS", "").strip() or None,

@@ -26,9 +26,9 @@ If you already run KitchenOwl elsewhere, only build/run the `kitchenowl-mcp` ser
 | `MCP_HOST` / `MCP_PORT` / `MCP_PATH` | no | `0.0.0.0` / `8000` / `/mcp` | Where the MCP HTTP endpoint listens |
 | `MCP_SERVER_TOKEN` | no | unset | If set, MCP clients must send `Authorization: Bearer <token>` |
 | `MCP_BASE_URL` | no | unset | Public URL of this server; enables OAuth, where each user logs in with their own KitchenOwl account |
-| `MCP_SECRET_KEY` | with `MCP_BASE_URL` | — | Key that encrypts OAuth codes and tokens |
+| `MCP_SECRET_KEY` | with `MCP_BASE_URL` | — | Key that encrypts OAuth client ids, codes and tokens |
 | `MCP_SECRET_KEY_FILE` | no | unset | Read `MCP_SECRET_KEY` from this file instead |
-| `MCP_DATA_DIR` | no | `.` | Where OAuth client registrations (`clients.json`) are stored |
+| `MCP_DATA_DIR` | no | unset | Legacy only: folder with the `clients.json` that versions before stateless registration wrote; read once at startup so those clients keep working, never written |
 | `MCP_ALLOWED_REDIRECT_URIS` | no | claude.ai and claude.com callbacks | Comma-separated redirect URIs (exact match) that OAuth clients may register; others get `invalid_redirect_uri` |
 | `KITCHENOWL_UDS` | no | unset | Reach KitchenOwl through this unix socket; TLS still goes end to end to the `KITCHENOWL_URL` host |
 | `MCP_UDS` | no | unset | Listen on a unix socket at this path instead of `MCP_HOST`/`MCP_PORT`, for sandboxes that cannot pass systemd's socket (e.g. gVisor); the socket is world-connectable, so its directory decides who reaches it |
@@ -88,11 +88,18 @@ to known callbacks. By default these are claude.ai's connector callbacks
 another OAuth client (e.g. MCP Inspector), list every URI it needs in `MCP_ALLOWED_REDIRECT_URIS`.
 Registrations whose URIs are no longer allowed stop working.
 
+Client registration is stateless: `/register` seals the client's redirect URIs, auth method,
+secret and a name cut to 100 characters into the `client_id` it returns (encrypted with
+`MCP_SECRET_KEY`), and drops the other metadata. The server writes nothing to disk, so an
+unauthenticated client cannot fill it. Changing `MCP_SECRET_KEY` invalidates every client id,
+code and token; clients then register again.
+
 ## Running sandboxed
 
 The server can run without any network access of its own, e.g. under systemd with
 `PrivateNetwork=yes` and `RestrictAddressFamilies=AF_UNIX`. All of this is opt-in; without these
-settings it binds `MCP_HOST`/`MCP_PORT` and connects to KitchenOwl directly.
+settings it binds `MCP_HOST`/`MCP_PORT` and connects to KitchenOwl directly. It needs no
+writable path: codes, tokens and client registrations all live in encrypted blobs.
 
 - Ingress: with socket activation (`LISTEN_PID` is this process, `LISTEN_FDS` >= 1) it serves on
   the inherited fd 3 instead of binding a port. Point the reverse proxy at the `.socket` unit's
@@ -120,9 +127,7 @@ Environment=KITCHENOWL_URL=https://kitchenowl.example.com
 Environment=MCP_BASE_URL=https://kitchenowl-mcp.example.com
 Environment=MCP_SECRET_KEY_FILE=mcp-secret-key
 Environment=KITCHENOWL_UDS=/run/kitchenowl-egress/egress.sock
-Environment=MCP_DATA_DIR=/var/lib/kitchenowl-mcp
 LoadCredential=mcp-secret-key:/etc/kitchenowl-mcp/secret-key
-StateDirectory=kitchenowl-mcp
 PrivateNetwork=yes
 RestrictAddressFamilies=AF_UNIX
 ```
